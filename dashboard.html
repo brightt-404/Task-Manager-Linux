@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>ET4291 Linux Task Manager</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body>
+    <aside id="sidebar">
+      <div class="brand">
+        <svg viewBox="0 0 48 32">
+          <path d="M0 17H10L15 8L21 29L27 2L32 22L36 13L39 17H48" /></svg
+        >ET4291
+      </div>
+      <div class="subtitle">Linux Task Manager</div>
+      <nav>
+        <button class="active">Overview</button><button>Processes</button
+        ><button>Performance</button>
+        <button>Diagnostics <i id="count">0</i></button><button>History</button>
+        <button>System</button><button>Startup apps</button
+        ><button>Users</button><button>Services</button>
+        <button>Hardware</button><button>IPC &amp; Locks</button
+        ><button>PID monitor</button>
+      </nav>
+      <div class="machine">
+        <span id="host"></span><button id="screen">⛶　Full screen</button>
+      </div>
+    </aside>
+    <main>
+      <div id="error"></div>
+      <div class="heading">
+        <div>
+          <button
+            id="menu"
+            aria-label="Navigation"
+            aria-expanded="false"
+            aria-controls="sidebar"
+          >
+            ☰
+          </button>
+          <h1 id="title">Overview</h1>
+        </div>
+        <div class="tools">
+          <div class="period">
+            <label>Sampling interval</label>
+            <div id="rates" role="group" aria-label="Sampling interval">
+              <button data-ms="500">0.5s</button
+              ><button data-ms="1000" aria-pressed="true">1s</button
+              ><button data-ms="2000">2s</button>
+            </div>
+          </div>
+          <button id="export">↓ &nbsp;Export report</button>
+        </div>
+      </div>
+      <section id="home">
+        <article id="levels">
+          <h2>Activity</h2>
+          <div id="bars"></div>
+        </article>
+        <article class="chart">
+          <div class="line">
+            <h2>CPU history</h2>
+            <strong id="cp"></strong>
+          </div>
+          <div class="legend">
+            <b>● CPU</b><b style="color: #ff8266">● EMA</b
+            ><b style="color: #50bfff">● System + IRQ</b>
+          </div>
+          <canvas id="graph"></canvas><small id="cpnote"></small>
+        </article>
+        <article class="rank">
+          <div class="line">
+            <h2>Top CPU</h2>
+            <button id="more">View all →</button>
+          </div>
+          <div id="hot"></div>
+        </article>
+        <article id="memory" class="chart">
+          <div id="ramlevel"></div>
+          <div class="chart">
+            <div class="line">
+              <h2>Memory</h2>
+              <strong id="rp"></strong>
+            </div>
+            <canvas id="ramplot"></canvas>
+            <div class="line" id="ramnote"></div>
+          </div>
+        </article>
+        <div id="tiles"></div>
+        <div id="health"></div>
+      </section>
+      <section hidden>
+        <article>
+          <div class="tools">
+            <input
+              id="find"
+              placeholder="Name, PID, user, UID…"
+              aria-label="Search processes"
+            /><select id="sort">
+              <option value="cpu">Highest CPU</option>
+              <option value="rss">Highest RAM</option>
+              <option value="io">Highest I/O</option>
+              <option value="pid">PID ascending</option>
+              <option value="threads">Most threads</option></select
+            ><select id="state">
+              <option value="">All states</option>
+              <option>R</option>
+              <option>S</option>
+              <option>D</option>
+              <option>T</option>
+              <option>Z</option></select
+            ><button id="tree">Process tree</button
+            ><button id="freeze">Freeze list</button>
+          </div>
+          <p id="summary"></p>
+          <div id="procs"></div>
+        </article>
+      </section>
+      <section hidden>
+        <div class="performance">
+          <div id="channels"></div>
+          <article id="large">
+            <div class="line">
+              <h2 id="metric"></h2>
+              <strong id="reading"></strong>
+            </div>
+            <div id="scale"></div>
+            <p id="units"></p>
+            <canvas id="trend"></canvas>
+            <div id="extra">
+              <p>Read / write · MiB/s</p>
+              <canvas id="transfer"></canvas>
+            </div>
+            <div id="values"></div>
+            <div id="breakdown"></div>
+            <div id="cores"></div>
+            <div id="mem"></div>
+            <div id="disks"></div>
+            <div id="hardwareDisk"></div>
+            <div id="network"></div>
+          </article>
+        </div>
+      </section>
+      <section hidden>
+        <div id="flow">
+          <span>01　Monitor</span><span>02　Detect</span><span>03　Analyze</span
+          ><span>04　Recommend</span><span>05　Evaluate</span>
+        </div>
+        <article>
+          <div class="line">
+            <h2>Alerts and recommendations</h2>
+            <button id="mark">Mark manual change</button>
+          </div>
+          <div id="issues"></div>
+        </article>
+        <article>
+          <h2>Before and after</h2>
+          <div id="outcome"></div>
+        </article>
+        <article>
+          <div class="line">
+            <h2>Controlled workload</h2>
+            <button id="try">Start test</button>
+          </div>
+          <p id="trial"></p>
+          <div id="tune" hidden>
+            <div id="workerStats"></div>
+            <div class="tools">
+              <button id="pin">Pin to one CPU</button
+              ><button id="unpin">Unpin</button
+              ><button id="nice">Increase nice by 5</button
+              ><button id="demoDetail">Test details</button>
+            </div>
+            <p>
+              Higher nice values reduce relative priority under contention.
+              Unpin restores the original CPU set. Restart the test to reset
+              nice.
+            </p>
+          </div>
+          <button id="reduce" class="blue" hidden>
+            Reduce load and measure
+          </button>
+        </article>
+      </section>
+      <section hidden>
+        <article>
+          <div class="line">
+            <h2>Session history · up to 600 samples</h2>
+            <button id="csv">↓ CSV</button>
+          </div>
+          <div class="tools replay">
+            <button id="record">Save session JSON</button
+            ><button id="openRecord">Open session</button
+            ><input type="file" accept=".json" hidden id="file" /><button
+              id="play"
+            >
+              Replay</button
+            ><button id="live">Go live</button><span id="mode"></span>
+          </div>
+          <canvas id="long"></canvas>
+          <div class="legend"><b>● CPU</b><b>● RAM</b></div>
+          <input
+            type="range"
+            id="moment"
+            min="0"
+            max="1"
+            aria-label="Select time"
+          />
+          <div id="past"></div>
+        </article>
+        <article>
+          <h2>Events and actions</h2>
+          <div id="events"></div>
+        </article>
+      </section>
+      <section hidden>
+        <article>
+          <h2>Linux information</h2>
+          <div id="sys"></div>
+        </article>
+        <article>
+          <h2>Resource pressure · PSI some, 10 seconds</h2>
+          <div id="pressure"></div>
+        </article>
+      </section>
+      <section hidden>
+        <article>
+          <div class="line">
+            <h2>XDG startup apps</h2>
+            <input placeholder="Search apps" id="bootq" /><button
+              id="reloadboot"
+            >
+              Refresh
+            </button>
+          </div>
+          <p>
+            Status comes from the .desktop file. Desktop sessions may apply
+            additional conditions.
+          </p>
+          <p>
+            Select a personal entry to change it. A .bak copy is saved in the
+            same directory.
+          </p>
+          <div id="boot"></div>
+        </article>
+      </section>
+      <section hidden>
+        <article>
+          <h2>Usage by UID</h2>
+          <p>Summing RSS may count shared pages more than once.</p>
+          <div id="users"></div>
+        </article>
+      </section>
+      <section hidden>
+        <article>
+          <div class="line">
+            <h2>systemd services</h2>
+            <input placeholder="Search services" id="svcq" /><button
+              id="reloadsvc"
+            >
+              Refresh
+            </button>
+          </div>
+          <div class="tools">
+            <select id="serviceKind">
+              <option value="services">System · read only</option>
+              <option value="personal">
+                User session · select a service to manage
+              </option>
+            </select>
+          </div>
+          <div id="svc"></div>
+        </article>
+      </section>
+
+      <section hidden>
+        <article>
+          <div class="line">
+            <h2 id="model"></h2>
+            <small>Select a metric to see its history</small>
+          </div>
+          <div id="sensors"></div>
+          <h3 id="sensorUnit"></h3>
+          <canvas id="sensorChart"></canvas>
+          <p id="sensorHint"></p>
+          <div id="temperatures"></div>
+        </article>
+      </section>
+      <section hidden>
+        <article>
+          <div class="line">
+            <h2>File lock wait graph</h2>
+            <button id="scan">Refresh</button>
+          </div>
+          <p id="locks"></p>
+          <div id="edges"></div>
+          <p>
+            Waiting PID → Blocking PID. Only locks with known PIDs in
+            /proc/locks are included. A cycle warrants investigation but does
+            not prove a deadlock.
+          </p>
+        </article>
+        <article>
+          <h2>Pipes shared by processes with the same UID</h2>
+          <p>
+            Multiple PIDs holding the same inode share a pipe. The inode alone
+            does not reveal the direction of data flow.
+          </p>
+          <div id="pipes"></div>
+        </article>
+        <article>
+          <h2>Synchronization in ET4291</h2>
+          <p id="queue"></p>
+        </article>
+      </section>
+      <section hidden>
+        <article>
+          <div class="line">
+            <h2 id="followTitle">Monitor a process</h2>
+            <button id="pick">Choose process</button
+            ><button id="stopTrace">Stop</button>
+          </div>
+          <p id="trackInfo"></p>
+          <div id="tracePlots">
+            <div>
+              <h3>CPU · % of one core</h3>
+              <canvas id="tcp"></canvas>
+            </div>
+            <div>
+              <h3>RSS · MiB</h3>
+              <canvas id="trss"></canvas>
+            </div>
+          </div>
+        </article>
+        <article>
+          <h2 id="stateCounts"></h2>
+          <p>
+            The last 80 changes between samples are retained. Short-lived
+            processes may be missed.
+          </p>
+          <div id="changes"></div>
+        </article>
+      </section>
+    </main>
+    <dialog id="drawer">
+      <div class="line">
+        <h2 id="pname"></h2>
+        <button id="close">Close ×</button>
+      </div>
+      <div id="details"></div>
+      <div id="actions" class="tools"></div>
+      <div class="tools" id="detailTabs">
+        <button>Scheduling</button><button>Memory</button
+        ><button>Threads</button><button>Open files</button
+        ><button>Socket</button><button id="track">Monitor PID →</button>
+      </div>
+      <p id="snapTime"></p>
+      <div id="scheduler"></div>
+      <div id="pages"></div>
+      <div id="tids"></div>
+      <div id="files"></div>
+      <div id="sockets"></div>
+    </dialog>
+    <script src="app.js"></script>
+    <dialog id="manage">
+      <h2 id="manageName"></h2>
+      <p id="manageText"></p>
+      <div class="tools" id="manageActions"></div>
+    </dialog>
+    <script src="studio.js"></script>
+  </body>
+</html>

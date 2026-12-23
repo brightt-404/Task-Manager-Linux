@@ -1,0 +1,19 @@
+# Compiled binaries & object files
+*.o
+taskmanager
+tests
+build/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Generated runtime/export files
+session.csv
+ET4291.json
+ET4291-Session.json
+.et4291-*.bak
+
+# OS / editor metadata
+.DS_Store
+.vscode/
