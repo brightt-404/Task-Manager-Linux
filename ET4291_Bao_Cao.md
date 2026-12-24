@@ -17,7 +17,7 @@
 **ET4291 Linux Task Manager** là ứng dụng giám sát tiến trình và tài nguyên cục bộ dành cho hệ điều hành Linux (Ubuntu và Ubuntu trên WSL). Dự án được thiết kế theo kiến trúc **3 tầng tách biệt**:
 
 1. **Tầng thu thập (C++17):** Đọc trực tiếp các bộ đếm của kernel Linux từ `/proc`, `/sys` và `statvfs`, tính toán độ biến thiên (*delta*) theo thời gian thực tế (`steady_clock`) và phát luồng bản ghi dạng văn bản (`BEGIN ... END`).
-2. **Tầng phân tích & máy chủ cục bộ (Python 3):** Tiêu thụ dữ liệu qua mô hình **Producer–Consumer** với hàng đợi hữu hạn 4 phần tử (`queue.Queue(maxsize=4)`), bảo vệ trạng thái chia sẻ bằng `threading.RLock`, áp dụng các thuật toán phân tích (EMA, hysteresis 3/5, top-5 min-heap, hồi quy tuyến tính RSS, đồ thị chờ *wait-for graph* phát hiện chu trình deadlock) và phục vụ giao diện web chỉ trên loopback `127.0.0.1`.
+2. **Tầng phân tích & máy chủ cục bộ (Python 3):** Tiêu thụ dữ liệu qua mô hình **Producer–Consumer** với hàng đợi hữu hạn 4 phần tử (`queue.Queue(maxsize=4)`), bảo vệ trạng thái chia sẻ bằng `threading.RLock`, áp dụng các thuật toán phân tích (EMA, hysteresis 3/5 giây, top-5 min-heap, hồi quy tuyến tính RSS, đồ thị chờ *wait-for graph* phát hiện chu trình deadlock) và phục vụ giao diện web chỉ trên loopback `127.0.0.1`.
 3. **Tầng trình bày (Web thuần):** Giao diện dashboard 12 tab chạy trên trình duyệt hiện đại mà không cần thư viện ngoài, hỗ trợ trực quan hóa số liệu, theo dõi theo PID, thử nghiệm có kiểm soát (Before/After), phát hiện IPC/khóa tệp và lưu/phát lại phiên làm việc.
 
 ---
@@ -140,8 +140,8 @@ Mọi tốc độ đều được tính từ **độ lệch giữa hai lần đ�
   $$\text{Busy\%} = \min\left(100, \frac{\Delta\text{io\_ms}}{10 \times \Delta t}\right), \quad \text{Latency (ms)} = \frac{\Delta(\text{read\_ms} + \text{write\_ms})}{\text{ops}}$$
 - **Mạng (KiB/s):** $\Delta\text{bytes} / (1024 \times \Delta t)$.
 - **Công suất gói CPU (W):** $\Delta\text{energy\_uj} / (10^6 \times \Delta t)$.
-- **Làm mượt EMA trong cảnh báo:** $\text{EMA}_t = 0.3 \times x_t + 0.7 \times \text{EMA}_{t-1}$.
-  - Bật cảnh báo sau **3 mẫu xấu liên tiếp**; xóa cảnh báo sau **5 mẫu bình thường liên tiếp**.
+- **Làm mượt EMA trong cảnh báo** dùng hệ số giữ lại giá trị cũ bằng `0,7 ^ Δt`, trong đó Δt tính bằng giây. Với Δt = 1, giá trị mới có trọng số 0,3.
+  - Cảnh báo bật khi tích lũy đủ 3 giây bất thường và tắt sau 5 giây bình thường liên tiếp. Gián đoạn lấy mẫu đặt lại bộ đếm thời gian.
   - Ví dụ ngưỡng áp lực CPU: $\text{EMA}_{\text{cpu}} \ge 88\%$ hoặc $\text{PSI}_{\text{cpu}} \ge 20\%$.
 - **Phát hiện tăng RSS kéo dài:** Hồi quy tuyến tính trên 10–30 mẫu liên tiếp; cảnh báo khi hệ số góc $\ge 1.0$ MiB/s và $R^2 \ge 0.85$.
 - **Chọn ứng viên tiêu thụ cao:** Dùng min-heap `heapq.nlargest(5, ...)` với độ phức tạp $O(n \log 5)$.
@@ -168,7 +168,7 @@ Mọi tốc độ đều được tính từ **độ lệch giữa hai lần đ�
 2. **Gửi tín hiệu an toàn bằng `pidfd`:** Khi thực hiện `SIGSTOP`, `SIGCONT` hoặc `SIGTERM`, hệ thống từ chối nếu chạy dưới quyền `root`, loại trừ tiến trình hệ thống (`0`, `1`), tiến trình sampler, server và chuỗi tiến trình cha của nó, loại trừ zombie (`Z`), sau đó mở `os.pidfd_open(pid)`, xác minh lại `starttime` + `uid`, rồi mới gọi `signal.pidfd_send_signal()`.
 3. **Bảo mật HTTP cục bộ:** Server chỉ bind `127.0.0.1`, URL chứa token ngẫu nhiên, đặt header `Content-Security-Policy` chặt, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, và yêu cầu khớp cả `Origin` lẫn `X-ET4291: local` cho mọi `POST /action`.
 4. **An toàn với autostart & dịch vụ:** Không bao giờ thực thi lệnh `Exec` trong `.desktop`; kiểm tra không đi qua symlink, đúng quyền sở hữu, sao lưu tệp gốc `.et4291-*.bak`, và ghi đè nguyên tử (`os.replace`). Với `systemd`, chỉ cho phép thao tác các dịch vụ `user` đã nạp sẵn.
-5. **Đảm bảo tính trung thực của thí nghiệm Before/After:** Khi giảm tải `demoWorker`, hệ thống cố định chu kỳ lấy mẫu, lấy trung bình 5 mẫu trước, **bỏ qua 2 mẫu chuyển tiếp** (`from = self.seq + 3`), rồi lấy trung bình 5 mẫu sau; đồng thời báo cáo cả CPU% lẫn số khối công việc (*work blocks*) để không đánh đồng “giảm tải” với “tăng hiệu năng”.
+5. **Đảm bảo tính trung thực của thí nghiệm Before/After:** Khi giảm tải `demoWorker`, hệ thống cố định chu kỳ lấy mẫu, lấy trung bình theo thời lượng của 5 mẫu trước, **bỏ qua 2 mẫu chuyển tiếp** (`from = self.seq + 3`), rồi lấy trung bình theo thời lượng của 5 mẫu sau; đồng thời báo cáo cả CPU% lẫn số khối công việc (*work blocks*) để không đánh đồng “giảm tải” với “tăng hiệu năng”.
 
 ---
 
@@ -184,7 +184,7 @@ make -j2 test && python3 check_interval.py
 - **`test_engine.py` & `test_v4.py` (Python unittest):** Kiểm tra dữ liệu thiếu (`None`), cảnh báo áp lực CPU/IO/network, chống PID reuse, đánh dấu Before/After, điều khiển tiến trình con bằng `pidfd` (`pause`/`resume`/`term`), tính nhất quán cộng tổng 5 thành phần thời gian CPU, `wait_graph` bắt chu trình deadlock, hàng đợi `605+` mẫu giới hạn `window=600`/`pid_history=60`, điều khiển `demoWorker` (`pin`/`unpin`/`nice`), bảo vệ đường dẫn `.desktop`/symlink, kiểm tra `systemctl --user` (mock), và giao thức đổi chu kỳ `'124'`.
 - **`check_interval.py`:** Chạy trực tiếp trên tiến trình `./taskmanager --stream`, kiểm chứng trung vị chu kỳ thực tế khi chuyển lần lượt `500 ms → 1000 ms → 2000 ms` nằm trong sai số `< 150 ms`.
 
-#### Kết quả chạy thực tế
+#### Kết quả phiên bản gốc trước khi nâng cấp
 | Hạng mục kiểm thử | Kết quả |
 |---|---|
 | Biên dịch C++17 (`-std=c++17 -O1 -Wall -Wextra -Wpedantic -pthread`) | Thành công (0 cảnh báo, 0 lỗi) |
@@ -192,6 +192,34 @@ make -j2 test && python3 check_interval.py
 | Smoke test (`sh smoke.sh` → `./taskmanager --snapshot`) | **Đạt** (xuất đúng `END`) |
 | Python unit tests (`test_engine`, `test_v4`) | **15/15 test đạt** trong `1.332s` |
 | `check_interval.py` (đặt `500 ms` / `1000 ms` / `2000 ms`) | Trung vị đo thực tế: **503.4 ms** / **1003.1 ms** / **2004.4 ms** (sai lệch ~3–4 ms) |
+
+#### Kiểm chứng bản nâng cấp Process Explorer
+
+Chọn một dòng trong Processes để theo dõi CPU, RSS và các tab chi tiết. Mỗi lần cập nhật đối chiếu PID và thời điểm khởi tạo. Tab Threads ghép TID với thời điểm khởi tạo của luồng để tính chênh lệch CPU giữa hai lần quan sát. Tab Memory đọc `smaps_rollup` theo yêu cầu. USS ước tính bằng Private_Clean + Private_Dirty, chưa tính các trang hugetlb riêng. Tốc độ chuyển ngữ cảnh trong Scheduling thuộc luồng chính. Locks chỉ liệt kê quan hệ chờ khóa tệp có PID xác định.
+
+Bộ thu ưu tiên dữ liệu mới khi bốn vị trí chờ đã đầy. Mỗi gói bị loại đều được đếm và gọi `task_done()`. Nếu phát hiện mất gói, ứng dụng hủy phép so sánh đang diễn ra. Tab IPC hiển thị độ trễ hàng đợi, thời gian chờ RLock, thời gian phân tích và tuổi mẫu tại lúc máy chủ trả trạng thái.
+
+Worker gửi số khối công việc tích lũy cùng mốc thời gian đơn điệu sau mỗi vòng khoảng 100 ms. Mỗi mẫu dùng bộ đếm mới nhất tính đến mốc lấy mẫu C++. Thông lượng bằng tổng chênh lệch số khối chia tổng thời gian giữa các mốc worker hợp lệ. Khi thiếu mốc, bỏ kết quả thông lượng của cửa sổ đó. Ranh giới đo do worker báo có thể lệch với thời điểm đọc CPU.
+
+Kết quả một lần chạy trên môi trường Linux phát triển. `make test` đạt kiểm thử C++, kiểm tra bản ghi END và 21/21 kiểm thử Python. Hai phép đo dưới đây dùng `check_interval.py` và `check_work.py` trong các lượt chạy riêng.
+
+| Chu kỳ đặt (ms) | Trung vị đo (ms) | Trước (khối/s) | Sau (khối/s) |
+|---:|---:|---:|---:|
+| 500 | 501,9 | 49.210,63 | 11.791,45 |
+| 1.000 | 1.002,4 | 45.585,32 | 10.947,64 |
+| 2.000 | 2.008,3 | 45.326,36 | 10.355,82 |
+
+Giảm thời gian bận từ 82 xuống 20 ms mỗi vòng cũng giảm lượng công việc hoàn thành. Kết quả thay đổi theo tải nền và cấu hình CPU.
+
+Với `python3 benchmark_monitor.py --frames 1000`, phép đo trực tiếp kéo dài 12 giây ở chu kỳ 500 ms. Có 23 mẫu, mẫu cuối quan sát 30 tiến trình, không bỏ mẫu. Sampler và Python engine dùng trung bình 0,75% một CPU logic. Tổng RSS cuối lượt là 15,1 MiB, có thể tính trùng trang chia sẻ. Thời gian quét p95 là 5,345 ms. Phép đo này không bao gồm trình duyệt và HTTP server.
+
+| Số dòng PID mô phỏng mỗi khung | Tuần tự (dòng/s) | Qua hàng đợi (dòng/s) | Chờ khóa p95 (ms) |
+|---:|---:|---:|---:|
+| 100 | 255.760 | 206.067 | 0,00348 |
+| 500 | 271.839 | 147.716 | 0,00676 |
+| 1.000 | 178.056 | 149.070 | 0,00585 |
+
+Mỗi chế độ xử lý 1.000 khung. Ở mức lớn nhất, mỗi chế độ phân tích một triệu dòng PID giả lập trong Python. Replay chặn khi đầy để hai chế độ xử lý cùng lượng dữ liệu. p95 lấy trên 600 khung cuối, không có HTTP tranh khóa. Chi phí hàng đợi khiến bản đa luồng chậm hơn trong lượt đo này. Mục đích của hàng đợi trên ứng dụng thật là tách I/O và phân tích, giới hạn dữ liệu chờ. Kết quả không đo thời gian quét 1.000 tiến trình thật và không chứng minh hệ thống không bao giờ gặp race condition hay deadlock.
 
 ### 6.2. Kịch bản trình diễn 15 phút (tóm tắt từ `DEFENSE_GUIDE.md`)
 1. **0–2 phút:** Khởi chạy `bash start.sh`, đổi chu kỳ 0.5s / 1s / 2s và đối chiếu chu kỳ đo thực tế ở tab *System*.
@@ -206,7 +234,7 @@ make -j2 test && python3 check_interval.py
 - **Tổng RSS theo người dùng có thể lớn hơn RAM thực:** Vì các trang nhớ dùng chung được tính trong RSS của từng tiến trình sử dụng chúng.
 - **Tăng RSS không đồng nghĩa memory leak:** Một ứng dụng nạp bộ nhớ đệm hợp lệ vẫn có thể đạt ngưỡng `≥ 1 MiB/s` và `R² ≥ 0.85`.
 - **Tiến trình sống rất ngắn** có thể kết thúc giữa hai lần lấy mẫu và không xuất hiện trong lịch sử.
-- **Độ trễ cảnh báo phụ thuộc chu kỳ:** Quy tắc 3 mẫu xấu / 5 mẫu tốt tương đương 1.5s/2.5s ở chu kỳ 0.5s nhưng là 6s/10s ở chu kỳ 2s.
+- **Độ phân giải thời gian** phụ thuộc chu kỳ lấy mẫu. Ví dụ khi lấy mẫu mỗi 2 giây, điều kiện 3 giây được kiểm tra ở mốc 4 giây.
 
 ---
 

@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="icon.svg" />
     <title>ET4291 Linux Task Manager</title>
     <link rel="stylesheet" href="ui.css" />
   </head>
@@ -293,7 +294,7 @@
             <h2>File lock wait graph</h2>
             <button id="scan">Refresh</button>
           </div>
-          <p id="locks"></p>
+          <p id="systemLocks"></p>
           <div id="edges"></div>
           <p>
             Waiting PID → Blocking PID. Only locks with known PIDs in
@@ -343,17 +344,22 @@
         </article>
       </section>
     </main>
-    <dialog id="drawer">
+    <dialog id="drawer" aria-labelledby="pname">
+      <div class="explorerTitle">PROCESS EXPLORER <span id="fresh"></span></div>
       <div class="line">
         <h2 id="pname"></h2>
         <button id="close">Close ×</button>
+      </div>
+      <div class="pidCharts">
+        <div>CPU · one core = 100% <b id="pidCPU"></b><canvas id="cpuTrace"></canvas></div>
+        <div>Resident memory <b id="pidRSS"></b><canvas id="ramTrace"></canvas></div>
       </div>
       <div id="details"></div>
       <div id="actions" class="tools"></div>
       <div class="tools" id="detailTabs">
         <button>Scheduling</button><button>Memory</button
         ><button>Threads</button><button>Open files</button
-        ><button>Socket</button><button id="track">Monitor PID →</button>
+        ><button>Sockets</button><button>I/O</button><button>Locks</button><button id="track">Monitor PID →</button>
       </div>
       <p id="snapTime"></p>
       <div id="scheduler"></div>
@@ -361,6 +367,8 @@
       <div id="tids"></div>
       <div id="files"></div>
       <div id="sockets"></div>
+      <div id="ioPanel"></div>
+      <div id="locks"></div>
     </dialog>
     <script src="app.js"></script>
     <dialog id="manage">

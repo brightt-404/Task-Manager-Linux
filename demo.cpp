@@ -7,7 +7,7 @@ namespace et {
 
 void demoWorker() {
   using namespace chrono;
-  auto begin = steady_clock::now(), last = begin;
+  auto begin = steady_clock::now();
   int duty = 82;
   unsigned long long x = 17, blocks = 0;
   while (steady_clock::now() - begin < seconds(90)) {
@@ -25,11 +25,9 @@ void demoWorker() {
       blocks++;
     }
     this_thread::sleep_until(t + milliseconds(100));
-    if (steady_clock::now() - last >= milliseconds(950)) {
-      cout << blocks << " " << x << endl;
-      blocks = 0;
-      last = steady_clock::now();
-    }
+    // Monotonic timestamps and cumulative work survive different UI cadences.
+    auto ns = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch());
+    cout << ns.count() << " " << blocks << " " << x << endl;
   }
 }
 } // namespace et

@@ -24,7 +24,7 @@ def user(uid):
 def fields(path):
     return {k:v.strip() for k,sep,v in (s.partition(':') for s in text(path).splitlines()) if sep}
 
-def inspect_pid(pid,birth):
+def inspect_pid(pid, birth, panel="all"):
     root=Path('/proc')/str(pid)
     def status(): return text(root/'stat').rpartition(')')[2].split()
     st=status()
@@ -32,19 +32,33 @@ def inspect_pid(pid,birth):
     info=fields(root/'status')
     policy={'0':'OTHER','1':'FIFO','2':'RR','3':'BATCH','5':'IDLE','6':'DEADLINE','7':'EXT'}
     fds=[]
-    try:
-        for f in sorted((root/'fd').iterdir(), key=lambda f:int(f.name))[:256]:
-            try:
-                path=os.readlink(f)
-                meta=fields(root/'fdinfo'/f.name)
-                fds.append([f.name,path,meta.get('pos'),meta.get('flags')])
-            except OSError: continue
-    except OSError: pass
+    if panel in ("all", "files", "sockets"):
+        try:
+            for f in sorted((root/'fd').iterdir(), key=lambda f:int(f.name))[:256]:
+                try:
+                    path=os.readlink(f)
+                    meta=fields(root/'fdinfo'/f.name)
+                    fds.append([f.name,path,meta.get('pos'),meta.get('flags')])
+                except OSError: continue
+        except OSError: pass
     keys=['VmSize','VmRSS','RssAnon','RssFile','RssShmem','VmSwap','VmPTE','VmHWM','voluntary_ctxt_switches','nonvoluntary_ctxt_switches']
-    result=dict(sockets=endpoints(root,fds),files=fds,policy=policy.get(st[38],st[38]),nice=st[16],priority=st[15],
+    result=dict(sockets=endpoints(root,fds) if panel in ("all", "sockets") else [],files=fds,policy=policy.get(st[38],st[38]),nice=st[16],priority=st[15],
         affinity=info.get('Cpus_allowed_list'),lastcpu=st[36],minor=st[7],major=st[9],
         memory={k:info.get(k) for k in keys},wait=text(root/'wchan') or None,
         sched=(text(root/'schedstat').split() or [])[:3])
+    if panel in ("all", "pages"):
+        rollup = fields(root / "smaps_rollup")
+        result["memory"]["Pss"] = rollup.get("Pss")
+        private = [rollup.get(k, "").split() for k in ("Private_Clean", "Private_Dirty")]
+        result["memory"]["Uss"] = (str(sum(int(x[0]) for x in private)) + " kB"
+                                   if all(x and x[0].isdigit() for x in private) else None)
+    if panel == "locks":
+        try:
+            graph = wait_graph(Path("/proc/locks").read_text())
+            result["edges"] = [e for e in graph["edges"] if str(pid) in e[:2]]
+        except OSError:
+            result["edges"] = None
+    result["observed"] = time.monotonic()
     return result if status()[19:20]==[birth] else {}
 
 def wait_graph(raw):

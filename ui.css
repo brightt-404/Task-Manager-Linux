@@ -931,3 +931,25 @@ main {
     gap: 2px;
   }
 }
+
+/* Process explorer */
+#drawer { width: min(960px, 96vw); max-height: 94vh; overflow: auto; }
+.explorerTitle { color: var(--cyan); font-size: 11px; letter-spacing: .13em; font-weight: 700; }
+#fresh { float: right; letter-spacing: normal; color: var(--green); }
+#pname { overflow-wrap: anywhere; }
+.pidCharts, #ioPanel { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.pidCharts > div { color: var(--muted); background: #11151a; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.pidCharts b { float: right; color: var(--green); }
+#pidRSS { color: var(--purple); }
+.pidCharts canvas { display: block; width: 100%; height: 94px; margin-top: 8px; }
+#drawer #details { grid-template-columns: repeat(3,minmax(0,1fr)); margin: 10px 0; }
+#drawer .stat { margin: 0; overflow-wrap: anywhere; }
+#drawer .tools { flex-wrap: wrap; margin: 12px 0; }
+#drawer [hidden] { display: none; }
+#drawer #detailTabs button[aria-pressed=true] { color: #101215; background: var(--cyan); }
+#drawer #actions { color: var(--muted); font-size: 13px; }
+@media(max-width: 640px) {
+  .pidCharts, #ioPanel { grid-template-columns: 1fr; }
+  #drawer #details { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pidCharts canvas { height: 70px; }
+}

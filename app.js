@@ -389,7 +389,7 @@ function issues() {
       .join("") ||
     "<p>No active alerts. Monitoring CPU, RAM, I/O, free space, network errors and zombies at the selected interval.</p>";
   let op = data.pending,
-    done = data.history.find((e) => e.after);
+    done = data.history.find((e) => e.after || e.action === "Comparison cancelled");
   const step = op ? 4 : data.alerts.length ? 3 : done ? 4 : 0;
   all("#flow span").forEach(
     (el, i) => (el.className = i === step ? "now" : i < step ? "ok" : ""),
@@ -444,53 +444,6 @@ $("#reduce").onclick = () =>
   );
 $("#mark").onclick = () =>
   act("mark", "", "Compare system metrics after your manual change?");
-async function inspect(k) {
-  let p = data.rows.find((r) => r.key === k);
-  if (!p) return alert("This PID is no longer listed.");
-  let d = await (await fetch("pid/" + k)).json();
-  if (!d.memory) return alert("Process changed or exited.");
-  detailPanel(d, k);
-  put("#pname", p.name + " · PID " + p.pid);
-  let children = data.rows.filter((r) => r.ppid === p.pid);
-  $("#details").innerHTML =
-    stat("Parent PID", p.ppid) +
-    stat("UID", p.uid) +
-    stat("State", states[p.state] || p.state) +
-    stat("CPU", pct(p.cpu)) +
-    stat("Resident memory", fmt(p.rss, " MiB")) +
-    stat("Open file descriptors", d.fd ?? "—") +
-    stat("Child processes", children.length) +
-    stat("Threads", p.threads);
-  $("#actions").replaceChildren();
-  if (d.allowed) {
-    for (let [op, label] of [
-      p.state === "T" ? ["resume", "Resume"] : ["pause", "Pause"],
-      ["term", "Request termination"],
-    ]) {
-      let b = document.createElement("button");
-      b.textContent = label;
-      b.className = op === "term" ? "danger" : "";
-      b.onclick = () =>
-        act(
-          op,
-          k,
-          label +
-            " " +
-            p.name +
-            " (PID " +
-            p.pid +
-            ")? This may interrupt work or discard unsaved data.",
-        );
-      $("#actions").append(b);
-    }
-  } else
-    put(
-      "#actions",
-      "Read only · Protected PID, insufficient permissions or pidfd unavailable.",
-    );
-  table("#tids", ["TID", "Thread name", "State", "Last CPU"], d.threads || []);
-  $("#drawer").showModal();
-}
 document.addEventListener("click", (e) => {
   let el = e.target.closest("[data-id]");
   if (el) inspect(el.dataset.id);
@@ -560,6 +513,7 @@ async function refresh() {
     if (a.error) throw Error(a.error);
     if (a.now.seq && a.now.seq !== data?.now.seq) {
       data = a;
+      updateExplorer();
       if (!points.length || points.at(-1).seq + 1 !== a.now.seq)
         points = (await (await fetch("window")).json()).filter(
           (p) => p.seq <= a.now.seq,

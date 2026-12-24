@@ -77,59 +77,19 @@ function worker(s) {
 for (let op of ["pin", "unpin", "nice"])
   $("#" + op).onclick = () => send(op, data.demo);
 $("#demoDetail").onclick = () => inspect(data.demo);
-function detailPanel(d, key) {
-  const tabs = ["scheduler", "pages", "tids", "files", "sockets"];
-  function show(i) {
-    tabs.forEach((name, j) => {
-      $("#" + name).hidden = i !== j;
-      all("#detailTabs button")[j].setAttribute(
-        "aria-pressed",
-        String(i === j),
-      );
-    });
-    put(
-      "#snapTime",
-      [
-        "Main thread · Cumulative schedstat. Wait time depends on kernel configuration.",
-        "VmSize is virtual memory. VmRSS is resident memory. Linux reports KiB as kB in /proc.",
-        "Up to 256 threads. Last CPU is a logical processor ID.",
-        "Up to 256 readable descriptors. Flags are octal.",
-        "TCP and UDP sockets visible when this panel opened.",
-      ][i],
-    );
-  }
-  tabs.forEach(
-    (name, i) => (all("#detailTabs button")[i].onclick = () => show(i)),
-  );
-  $("#scheduler").innerHTML = [
-    ["Policy", d.policy],
-    ["Nice", d.nice],
-    ["Priority (stat)", d.priority],
-    ["Allowed CPUs", d.affinity],
-    ["Last CPU", d.lastcpu],
-    ["Wait channel", d.wait === "0" ? "—" : d.wait],
-    ["CPU time", fmt(+d.sched[0] / 1e6, " ms")],
-    ["Run queue wait", fmt(+d.sched[1] / 1e6, " ms")],
-    ["Times scheduled", d.sched[2]],
-    ["Voluntary switches", d.memory.voluntary_ctxt_switches],
-    ["Involuntary switches", d.memory.nonvoluntary_ctxt_switches],
-  ]
-    .map((x) => stat(...x))
-    .join("");
-  $("#pages").innerHTML = Object.entries(d.memory)
-    .slice(0, 8)
-    .concat([
-      ["Minor faults", d.minor],
-      ["Major faults", d.major],
-    ])
-    .map((x) => stat(...x))
-    .join("");
-  if (d.sockets.length)
-    table("#sockets", ["FD", "Type", "Local", "Remote", "State"], d.sockets);
-  else put("#sockets", "No readable TCP or UDP sockets.");
-  if (d.files.length)
-    table("#files", ["FD", "Target", "Offset", "Flags"], d.files);
-  else put("#files", "No readable file descriptors.");
+const panels = ["scheduler", "pages", "tids", "files", "sockets", "ioPanel", "locks"];
+let explorer;
+
+function inspect(key) {
+  const p = data.rows.find(r => r.key === key);
+  if (!p) return alert("This process is no longer listed.");
+  explorer = {key, trace: [], request: 0};
+  put("#pname", p.name + " · PID " + p.pid);
+  for (const id of ["#details", "#actions", "#pidCPU", "#pidRSS"]) put(id, "");
+  for (const id of ["#cpuTrace", "#ramTrace"]) graph(id, [], []);
+  $("#drawer").showModal();
+  $("#drawer").scrollTop = 0;
+  $("#track").disabled = false;
   $("#track").onclick = async () => {
     if (await send("track", key)) {
       $("#drawer").close();
@@ -138,7 +98,144 @@ function detailPanel(d, key) {
       tab(11);
     }
   };
-  show(0);
+  showPanel(0);
+}
+
+function showPanel(i) {
+  const x = explorer;
+  if (!x || x.ended) return;
+  x.panel = panels[i];
+  panels.forEach((id, j) => {
+    $("#" + id).hidden = i !== j;
+    const button = all("#detailTabs button")[j];
+    button.setAttribute("aria-pressed", String(i === j));
+    button.onclick = () => showPanel(j);
+  });
+  put("#snapTime", [
+    "Main thread · Switch rates use two observations. Scheduler wait depends on kernel support.",
+    "PSS divides shared pages between mappings. USS estimates private clean + dirty pages. kB = KiB.",
+    "Up to 256 threads · CPU uses two observations of the same TID and start time.",
+    "Up to 256 descriptors · Flags are octal.",
+    "TCP and UDP endpoints from the first 256 descriptors.",
+    "Storage traffic attributed to this PID. A dash indicates unavailable data.",
+    "File lock waits visible in /proc/locks · User-space mutexes are outside this view.",
+  ][i]);
+  put("#" + x.panel, "Reading…");
+  updateExplorer(true);
+}
+
+async function updateExplorer(force = false) {
+  const x = explorer;
+  if (!x || x.ended || !$("#drawer").open || (x.loading && !force)) return;
+  const p = data.rows.find(r => r.key === x.key);
+  const seq = data.now.seq, at = data.now.at, request = ++x.request;
+  x.loading = true;
+  put("#fresh", "Updating…");
+  try {
+    const res = p && await fetch("pid/" + x.key + "/" + x.panel);
+    const d = res?.ok && await res.json();
+    if (x !== explorer || request !== x.request) return;
+    if (!d) {
+      x.ended = true;
+      put("#fresh", "Process unavailable · frozen");
+      put("#actions", "This identity is no longer available.");
+      $("#track").disabled = true;
+      return;
+    }
+    if (x.trace.at(-1)?.seq !== seq) {
+      x.trace.push({...p, seq, at});
+      if (x.trace.length > 60) x.trace.shift();
+    }
+    put("#fresh", "● Live · " + clock(x.trace.at(-1).at));
+    put("#pidCPU", pct(p.cpu));
+    put("#pidRSS", fmt(p.rss, " MiB"));
+    graph("#cpuTrace", ["cpu"], x.trace, true);
+    graph("#ramTrace", ["rss"], x.trace, true);
+    $("#details").innerHTML = stat("Parent PID", p.ppid) + stat("UID", p.uid) +
+      stat("State", states[p.state] || p.state) + stat("File descriptors", d.fd) +
+      stat("Children", data.rows.filter(r => r.ppid === p.pid).length) + stat("Threads", p.threads);
+    processActions(x, p, d);
+    detailPanel(x, d, p);
+    x.previous = d;
+  } catch (e) {
+    if (x === explorer && request === x.request) put("#fresh", "Update failed · retrying");
+    console.error(e);
+  } finally {
+    if (request === x.request) x.loading = false;
+  }
+}
+
+function processActions(x, p, d) {
+  const worker = data.demo === x.key;
+  const mode = [worker, !!data.pending, d.allowed, p.state === "T"].join();
+  if (mode === x.mode) return;
+  x.mode = mode;
+  $("#actions").replaceChildren();
+  const controls = worker ? [["pin", "Pin to one CPU"], ["unpin", "Restore CPU set"], ["nice", "Nice +5"]]
+    : d.allowed ? [p.state === "T" ? ["resume", "Resume"] : ["pause", "Pause"], ["term", "Request termination"]] : [];
+  if (!controls.length) put("#actions", "Read only · protected PID or insufficient permissions.");
+  for (const [op, label] of controls) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.disabled = !!data.pending;
+    if (op === "term") button.className = "danger";
+    button.onclick = async () => {
+      if (!confirm(label + " · " + p.name + " (PID " + p.pid + ")? This can interrupt work.")) return;
+      if (await send(op, x.key)) updateExplorer(true);
+    };
+    $("#actions").append(button);
+  }
+}
+
+function detailPanel(x, d, p) {
+  const last = x.previous;
+  function rate(a, b) {
+    if (!last || a == null || b == null || +a < +b || d.observed <= last.observed) return "—";
+    return fmt((a - b) / (d.observed - last.observed), "/s");
+  }
+  const cards = rows => rows.map(pair => stat(...pair)).join("");
+  switch (x.panel) {
+    case "scheduler":
+      $("#scheduler").innerHTML = cards([
+        ["Policy", d.policy], ["Nice", d.nice], ["Priority (stat)", d.priority],
+        ["Allowed CPUs", d.affinity], ["Last CPU", d.lastcpu], ["Wait channel", d.wait === "0" ? null : d.wait],
+        ["CPU time", fmt(+d.sched[0] / 1e6, " ms")], ["Run queue wait", fmt(+d.sched[1] / 1e6, " ms")],
+        ["Times scheduled", d.sched[2]],
+        ...["voluntary_ctxt_switches", "nonvoluntary_ctxt_switches"].map((k,i) =>
+          [i ? "Involuntary switches" : "Voluntary switches", (d.memory[k] ?? "—") + " · " + rate(d.memory[k], last?.memory[k])]),
+      ]);
+      break;
+    case "pages":
+      $("#pages").innerHTML = cards([...Object.entries(d.memory).filter(([k]) => !k.includes("switches")),
+        ["Minor faults", d.minor + " · " + rate(d.minor, last?.minor)],
+        ["Major faults", d.major + " · " + rate(d.major, last?.major)]]);
+      break;
+    case "tids": {
+      const old = new Map(last?.threads?.map(t => [t[0], t]));
+      const rows = d.threads.map(([id, name, state, cpu, start, ticks]) => {
+        const t = old.get(id);
+        const usage = t && start === t[4] && d.sampled > last.sampled
+          ? 100 * (ticks - t[5]) / d.hz / (d.sampled - last.sampled) : -1;
+        return [id, name, states[state] || state, cpu, usage];
+      }).sort((a,b) => b[4] - a[4]);
+      table("#tids", ["TID","Thread","State","Last CPU","CPU"], rows.map(r => [...r.slice(0,4), pct(r[4])]));
+      break;
+    }
+    case "files":
+      if (d.files.length) table("#files", ["FD","Target","Offset","Flags"], d.files);
+      else put("#files", "No readable descriptors.");
+      break;
+    case "sockets":
+      if (d.sockets.length) table("#sockets", ["FD","Type","Local","Remote","State"], d.sockets);
+      else put("#sockets", "No readable TCP or UDP sockets.");
+      break;
+    case "ioPanel":
+      $("#ioPanel").innerHTML = cards([["Read", fmt(p.read," KiB/s")], ["Write", fmt(p.write," KiB/s")]]);
+      break;
+    case "locks":
+      if (d.edges?.length) table("#locks", ["Waiter","Blocker","Type","Mode","Device:inode","Start","End"], d.edges);
+      else put("#locks", d.edges ? "No visible file lock waits for this PID." : "Lock data unavailable.");
+  }
 }
 let sensor = "ghz";
 const measures = [
@@ -206,7 +303,10 @@ function studio(s) {
         s.queued +
         "/4 samples → analysis thread → buffer " +
         points.length +
-        "/600 samples. An RLock protects shared state.",
+        "/600 samples. Dropped: " + s.dropped +
+        " · Scan " + fmt(s.scan_ms, " ms") + " · Queue " + fmt(s.queue_ms, " ms", 2) +
+        " · Lock wait " + fmt(s.lock_ms, " ms", 3) + " · Analysis " + fmt(s.analysis_ms, " ms", 2) +
+        " · Sample age at request " + fmt(data.age_ms, " ms"),
     );
   if (view === 11) {
     const p = data.rows.find((r) => r.key === data.tracked),
@@ -262,11 +362,11 @@ $("#stopTrace").onclick = async () => {
   }
 };
 async function scanIPC() {
-  put("#locks", "Loading…");
+  put("#systemLocks", "Loading…");
   try {
     const a = await (await fetch("ipc")).json();
     put(
-      "#locks",
+      "#systemLocks",
       (a.held == null
         ? "Lock data unavailable"
         : a.held +
@@ -295,7 +395,7 @@ async function scanIPC() {
     if (a.pipes.length) table("#pipes", ["Pipe", "Holder PIDs"], a.pipes);
     else put("#pipes", "No shared pipes observed.");
   } catch {
-    put("#locks", "IPC data unavailable.");
+    put("#systemLocks", "IPC data unavailable.");
   }
 }
 $("#scan").onclick = scanIPC;

@@ -25,6 +25,7 @@ void watch(bool once) {
       if (ready < 0 || read(STDIN_FILENO, &ch, 1) != 1) control = false;
       else if (ch == '1' || ch == '2' || ch == '4') period = (ch - '0') * 500;
     }
+    auto started = Clock::now();
     auto now = collect();
     auto next = Clock::now();
     double secs = chrono::duration<double>(next - t).count();
@@ -41,6 +42,9 @@ void watch(bool once) {
     pressure();
     processes(prev, now, secs);
 
+    cout << "TIMING\t"
+         << chrono::duration_cast<chrono::nanoseconds>(next.time_since_epoch()).count()
+         << "\t" << chrono::duration<double, milli>(Clock::now() - started).count() << "\n";
     cout << "END" << endl;
     t = next;
     prev.swap(now);

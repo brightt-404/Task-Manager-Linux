@@ -47,6 +47,7 @@ class Handler(BaseHTTPRequestHandler):
         for name, kind in [
             ("", "text/html"),
             ("ui.css", "text/css"),
+            ("icon.svg", "image/svg+xml"),
             ("studio.js","text/javascript"),
             ("app.js", "text/javascript"),
         ]:
@@ -56,13 +57,16 @@ class Handler(BaseHTTPRequestHandler):
                 )
         if path=="ipc": return self.reply(ipc())
         if path.startswith("pid/"):
-            ident=path[4:]
+            ident, _, panel = path[4:].partition("/")
+            panel = panel or "all"
+            if panel not in ("all", "scheduler", "pages", "tids", "files", "sockets", "ioPanel", "locks"):
+                return self.reply({}, 404)
             with engine.lock:
                 if ident not in engine.rows: return self.reply({},404)
                 allowed=engine.allowed(engine.rows[ident])
             pid,birth=ident.split("-")
-            item=detail(pid,birth)
-            extra=inspect_pid(pid,birth)
+            item=detail(pid, birth, panel in ("all", "tids"))
+            extra=inspect_pid(pid, birth, panel)
             if not item or not extra: return self.reply({},404)
             return self.reply(dict(item,**extra,allowed=allowed))
         if path in ('startup','services','personal'):

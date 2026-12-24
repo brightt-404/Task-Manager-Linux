@@ -4,7 +4,6 @@ import collections, queue
 from observe import Monitor
 import datetime
 import os
-import statistics
 import subprocess
 import threading
 import time
@@ -22,7 +21,7 @@ def read_text(path):
         return ""
 
 
-def detail(pid, birth):
+def detail(pid, birth, threads=True):
     base = Path("/proc") / str(pid)
 
     def identity():
@@ -35,17 +34,21 @@ def detail(pid, birth):
         fd = len(os.listdir(base / "fd"))
     except OSError:
         fd = None
+    if not threads:
+        return {"fd": fd} if identity() else {}
     tids = []
     try:
         for item in sorted((base / "task").iterdir())[:256]:
             state = read_text(item / "stat").rpartition(")")[2].split()
             if len(state) >= 37:
                 tids.append(
-                    [item.name, read_text(item / "comm").strip(), state[0], state[36]]
+                    [item.name, read_text(item / "comm").strip(), state[0], state[36],
+                     state[19], int(state[11]) + int(state[12])]
                 )
     except OSError:
         pass
-    return {"fd": fd, "threads": tids} if identity() else {}
+    return dict(fd=fd, threads=tids, hz=os.sysconf("SC_CLK_TCK"),
+                sampled=time.monotonic()) if identity() else {}
 
 
 import signal
@@ -68,6 +71,8 @@ def parse(lines):
     rows = {}
     for line in lines:
         tag, *a = line.split("\t")
+        if tag == "TIMING":
+            s["_sample_ns"], s["scan_ms"] = int(a[0]), float(a[1])
         if tag == "TIMES":
             s.update(zip(("usr","sys","idle","wait","steal"),map(float,a)))
         if tag == "INTERVAL":
@@ -136,7 +141,7 @@ def top(rows, field):
 
 
 class Health:
-    """Raise after three bad samples and clear after five healthy samples."""
+    """Require three seconds of bad readings and five seconds of recovery."""
 
     def __init__(self):
         self.bad = collections.Counter()
@@ -156,19 +161,27 @@ class Health:
                 code=code, title=title, evidence=evidence, plan=plan, key=key
             )
 
+        # Match the original EMA at 1 s. A gap breaks continuous evidence.
+        dt = s.get("elapsed_ms", 1000) / 1000
+        if s.get("gap") or dt > 2.5 * s.get("period_ms", 1000) / 1000:
+            self.bad.clear()
+            self.good.clear()
+            self.ema.clear()
+            dt = 0
+        decay = 0.7 ** dt
         for f in ("cpu", "ram", "busy"):
             x = s.get(f)
             if x is not None:
-                self.ema[f] = round(0.3 * x + 0.7 * self.ema.get(f, x), 2)
+                self.ema[f] = (1 - decay) * x + decay * self.ema.get(f, x)
             else:
                 self.ema.pop(f, None)
-        s["ema"] = self.ema.copy()
+        s["ema"] = {k: round(v, 2) for k, v in self.ema.items()}
         psi = s["psi"]
         if self.ema.get("cpu", 0) >= 88 or psi.get("cpu", 0) >= 20:
             add(
                 "cpu",
                 "CPU pressure",
-                f"CPU weighted average {self.ema.get('cpu','—')}% · PSI {psi.get('cpu','—')}%",
+                f"CPU weighted average {s['ema'].get('cpu','—')}% · PSI {psi.get('cpu','—')}%",
                 "Check busy processes and threads. If a background task can wait, pause it and check responsiveness.",
                 "cpu",
             )
@@ -234,9 +247,9 @@ class Health:
                     "Recheck after reducing load. Growth alone does not prove a memory leak.",
                     key=key,
                 )
-        for code in set(self.bad) | set(alerts):
+        for code in set(self.bad) | set(alerts) | set(self.active) | set(self.good):
             if code in alerts:
-                self.bad[code] += 1
+                self.bad[code] += dt
                 self.good[code] = 0
                 if self.bad[code] >= 3:
                     a = alerts[code]
@@ -244,7 +257,7 @@ class Health:
                     self.active[code] = a
             else:
                 self.bad[code] = 0
-                self.good[code] += 1
+                self.good[code] += dt
                 if self.good[code] >= 5:
                     self.active.pop(code, None)
                     del self.bad[code]
@@ -254,11 +267,36 @@ class Health:
 
 def summarize(data):
     result = {}
-    for k in ["cpu", "ram", "busy", "rx", "tx", "proc", "rss", "work"]:
-        nums = [p[k] for p in data if p.get(k) is not None and p[k] >= 0]
-        if nums:
-            result[k] = round(statistics.mean(nums), 2)
+    for k in ["cpu", "ram", "busy", "rx", "tx", "proc", "rss"]:
+        pairs = [(p[k], p.get("elapsed_ms", 1000)) for p in data
+                 if p.get(k) is not None and p[k] >= 0]
+        duration = sum(ms for _, ms in pairs)
+        if duration:
+            result[k] = round(sum(x * ms for x, ms in pairs) / duration, 2)
+    if data and all(p.get("work_ns", 0) > 0 and p.get("trial_id") == data[0]["trial_id"]
+                    for p in data):
+        result["work"] = round(sum(p["blocks"] for p in data) * 1e9 /
+                               sum(p["work_ns"] for p in data), 2)
     return result
+
+
+class WorkMeter:
+    """Consume each worker interval once, up to the sampler's monotonic cutoff."""
+    def __init__(self):
+        self.samples = collections.deque(maxlen=128)
+        self.previous = None
+
+    def measure(self, cutoff):
+        latest = None
+        while self.samples and self.samples[0][0] <= cutoff:
+            latest = self.samples.popleft()
+        if not latest:
+            self.previous = None
+            return {}
+        old, self.previous = self.previous, latest
+        if not old or latest[0] <= old[0] or latest[1] < old[1]:
+            return {}
+        return dict(blocks=latest[1] - old[1], work_ns=latest[0] - old[0])
 
 
 class Engine:
@@ -270,7 +308,10 @@ class Engine:
         self.health = Health()
         self.rows = {}
         self.data = {}
-        self.worker = self.work = self.pending = None
+        self.worker = self.pending = None
+        self.meter = WorkMeter()
+        self.dropped = self.received = self.last_packet = 0
+        self.last_sample_ns = None
         self.worker_id = None
         self.seq = 0
         self.period = 1000
@@ -296,14 +337,37 @@ class Engine:
         threading.Thread(target=self.consume, daemon=True).start()
         threading.Thread(target=self.collect, daemon=True).start()
 
+    def enqueue(self, s, rows):
+        # Single producer. Balance unfinished_tasks even for evicted packets.
+        self.received += 1
+        s["_packet"] = self.received
+        s["_queued_ns"] = time.monotonic_ns()
+        while True:
+            try:
+                self.buffer.put_nowait((s, rows))
+                return
+            except queue.Full:
+                try:
+                    self.buffer.get_nowait()
+                except queue.Empty:
+                    continue
+                self.buffer.task_done()
+                self.dropped += 1
+
     def consume(self):
         while True:
             packet=self.buffer.get()
             try:
                 if packet is None: return
                 s,r=packet
+                start = time.monotonic_ns()
+                s["queue_ms"] = (start - s.pop("_queued_ns", start)) / 1e6
                 with self.lock:
+                    acquired = time.monotonic_ns()
+                    s["lock_ms"] = (acquired - start) / 1e6
                     self.ingest(s,r)
+                    s["analysis_ms"] = (time.monotonic_ns() - acquired) / 1e6
+                    self.window[-1]["analysis_ms"] = s["analysis_ms"]
                     self.error=""
             except Exception as exc:
                 self.error=str(exc)
@@ -320,7 +384,7 @@ class Engine:
                 try:
                     s, r = parse(lines)
                     self.monitor.sample(s,r)
-                    self.buffer.put((s,r))
+                    self.enqueue(s, r)
                 except (ValueError, IndexError, KeyError, OSError) as exc:
                     self.error = str(exc)
             else:
@@ -330,6 +394,14 @@ class Engine:
         self.error = "Sampler stopped. Restart the app."
 
     def ingest(self, s, r):
+        number = s.pop("_packet", self.last_packet + 1)
+        s["gap"] = number - self.last_packet - 1
+        self.last_packet = number
+        self.last_sample_ns = s.pop("_sample_ns", time.monotonic_ns())
+        s["dropped"] = self.dropped
+        if self.pending and (s["gap"] or s.get("period_ms", self.period) != self.period):
+            self.log("Comparison cancelled", "Sampling interrupted or interval changed.", self.pending["key"])
+            self.pending = None
         self.seq += 1
         s["seq"] = self.seq
         if self.worker and self.worker.poll() is not None:
@@ -362,7 +434,8 @@ class Engine:
             for k, v in s.items()
             if k not in ("cores", "net", "disk", "growth", "vm","devices","sensors","memory","model","os","ranges")
         }
-        point["work"] = self.work
+        if self.worker:
+            point.update(self.meter.measure(self.last_sample_ns))
         point["trial_id"] = self.worker_id
         point["p"] = {k: [p["cpu"], p["rss"]] for k, p in r.items()}
         # Keep per-process data only for the comparison window.
@@ -391,14 +464,15 @@ class Engine:
         if self.worker:
             self.worker.stdin.close()
             self.worker.wait(timeout=2)
-        self.worker = self.work = self.worker_id = None
+        self.worker = self.worker_id = None
+        self.meter = WorkMeter()
 
     def drain(self, w):
         with w.stdout as f:
             for line in f:
                 with self.lock:
                     if w is self.worker:
-                        self.work = int(line.split()[0])
+                        self.meter.samples.append(tuple(map(int, line.split()[:2])))
 
     def protected(self):
         result = {0, 1, self.sampler.pid if self.sampler else 0}
@@ -451,6 +525,9 @@ class Engine:
             self.period = key
             return
         if op == "stopdemo":
+            if self.pending and self.pending["action"] == "Reduce test load":
+                self.log("Comparison cancelled", "Test stopped.", self.worker_id)
+                self.pending = None
             self.end_worker()
             return
         if op == "demo":
@@ -485,12 +562,14 @@ class Engine:
             raise ValueError("Invalid command.")
         p = self.rows.get(key)
         before = [self.measured(x, key) for x in list(self.window)[-5:]]
+        if any(x.get("gap") or x.get("period_ms", self.period) != self.period for x in before):
+            raise ValueError("Wait for five uninterrupted samples at this interval.")
         if op == "reduce":
             if (
                 not self.worker
                 or self.worker.poll() != None
                 or key != self.worker_id
-                or not all(x["work"] is not None and x["trial_id"]==key for x in before)
+                or not all(x.get("work_ns") and x["trial_id"] == key for x in before)
             ):
                 raise ValueError("Wait for five test samples.")
             self.worker.stdin.write("L")
@@ -535,6 +614,7 @@ class Engine:
                 n=len(self.pending["samples"])
             )
         return dict(
+            age_ms=(time.monotonic_ns() - self.last_sample_ns) / 1e6 if self.last_sample_ns else None,
             host=self.host, changes=list(self.changes),tracked=self.tracked,trace=list(self.pid_history),
             period=self.period,
             wsl=self.wsl,
@@ -548,7 +628,9 @@ class Engine:
             ready=bool(
                 self.worker
                 and len(self.window) >= 5
-                and all(x.get("work") is not None and x.get("trial_id")==self.worker_id for x in list(self.window)[-5:])
+                and all(x.get("work_ns") and x.get("trial_id") == self.worker_id
+                        and not x.get("gap") and x.get("period_ms") == self.period
+                        for x in list(self.window)[-5:])
             ),
         )
 
